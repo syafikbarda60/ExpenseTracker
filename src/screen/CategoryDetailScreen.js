@@ -7,10 +7,9 @@ import {
     TouchableOpacity,
     Alert,
     ActivityIndicator,
-    FlatList,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { supabase } from '../config/supabase';
+import { api } from '../config/api';
 import { format, startOfMonth, endOfMonth } from 'date-fns';
 import { id } from 'date-fns/locale';
 
@@ -28,37 +27,62 @@ export default function CategoryDetailScreen({ route, navigation }) {
     const fetchCategoryDetail = async () => {
         try {
             setLoading(true);
+            console.log(`🔄 Fetching category detail: ${categoryId}`);
 
-            // Fetch category
-            const { data: cat, error: catError } = await supabase
-                .from('categories')
-                .select('*')
-                .eq('id', categoryId)
-                .single();
+            // ✅ Fetch category dari REST API
+            const categoryData = await api.getCategories();
 
-            if (catError) throw catError;
+            // Find the specific category
+            const cat = categoryData.find(c => c.id === categoryId);
+
+            if (!cat) {
+                throw new Error('Kategori tidak ditemukan');
+            }
+
+            console.log('✅ Category found:', cat.name);
             setCategory(cat);
 
-            // Fetch transactions
-            let query = supabase
-                .from('transactions')
-                .select('*')
-                .eq('category_id', categoryId)
-                .order('date', { ascending: false });
+            // ✅ Fetch all transactions dari REST API
+            const allTransactions = await api.getTransactions();
+
+            console.log('📊 All transactions:', allTransactions?.length);
+
+            // ✅ Validasi data
+            if (!allTransactions || !Array.isArray(allTransactions)) {
+                console.warn('⚠️ Invalid transactions data');
+                setTransactions([]);
+                return;
+            }
+
+            // Filter transactions by category_id
+            let filteredTrans = allTransactions.filter(
+                t => t.category_id === categoryId
+            );
 
             // Apply time filter
             if (timeFilter === 'month') {
-                const start = format(startOfMonth(new Date()), 'yyyy-MM-dd');
-                const end = format(endOfMonth(new Date()), 'yyyy-MM-dd');
-                query = query.gte('date', start).lte('date', end);
+                const start = startOfMonth(new Date());
+                const end = endOfMonth(new Date());
+
+                filteredTrans = filteredTrans.filter(t => {
+                    const transDate = new Date(t.date);
+                    return transDate >= start && transDate <= end;
+                });
             }
 
-            const { data: trans, error: transError } = await query;
+            // Sort by date descending
+            filteredTrans.sort((a, b) => {
+                const dateA = new Date(a.date);
+                const dateB = new Date(b.date);
+                return dateB - dateA;
+            });
 
-            if (transError) throw transError;
-            setTransactions(trans || []);
+            console.log('✅ Filtered transactions:', filteredTrans.length);
+            setTransactions(filteredTrans);
+
         } catch (error) {
-            Alert.alert('Error', error.message);
+            console.error('❌ fetchCategoryDetail error:', error);
+            Alert.alert('Error', error.message || 'Gagal memuat detail kategori');
             navigation.goBack();
         } finally {
             setLoading(false);
@@ -73,17 +97,21 @@ export default function CategoryDetailScreen({ route, navigation }) {
         }).format(amount);
     };
 
+    // Calculate statistics
     const totalAmount = transactions.reduce(
-        (sum, t) => sum + parseFloat(t.amount),
+        (sum, t) => sum + parseFloat(t.amount || 0),
         0
     );
+
     const averageAmount =
         transactions.length > 0 ? totalAmount / transactions.length : 0;
+
     const maxTransaction = transactions.length > 0
-        ? Math.max(...transactions.map(t => parseFloat(t.amount)))
+        ? Math.max(...transactions.map(t => parseFloat(t.amount || 0)))
         : 0;
+
     const minTransaction = transactions.length > 0
-        ? Math.min(...transactions.map(t => parseFloat(t.amount)))
+        ? Math.min(...transactions.map(t => parseFloat(t.amount || 0)))
         : 0;
 
     const renderTransaction = ({ item }) => (
@@ -110,7 +138,10 @@ export default function CategoryDetailScreen({ route, navigation }) {
                         </Text>
                     )}
                     <Text style={styles.transactionTime}>
-                        {format(new Date(item.created_at), 'HH:mm', { locale: id })}
+                        {item.created_at
+                            ? format(new Date(item.created_at), 'HH:mm', { locale: id })
+                            : format(new Date(item.date), 'HH:mm', { locale: id })
+                        }
                     </Text>
                 </View>
             </View>
@@ -130,6 +161,7 @@ export default function CategoryDetailScreen({ route, navigation }) {
         return (
             <View style={styles.loadingContainer}>
                 <ActivityIndicator size="large" color="#6366f1" />
+                <Text style={styles.loadingText}>Memuat detail...</Text>
             </View>
         );
     }
@@ -137,18 +169,19 @@ export default function CategoryDetailScreen({ route, navigation }) {
     if (!category) {
         return (
             <View style={styles.loadingContainer}>
-                <Text>Kategori tidak ditemukan</Text>
+                <Ionicons name="alert-circle-outline" size={64} color="#cbd5e1" />
+                <Text style={styles.emptyText}>Kategori tidak ditemukan</Text>
             </View>
         );
     }
 
     return (
         <View style={styles.container}>
-            {/* Header */}
             <ScrollView
                 style={styles.scrollView}
                 showsVerticalScrollIndicator={false}
             >
+                {/* Header */}
                 <View style={[styles.header, { backgroundColor: category.color }]}>
                     <View style={styles.headerContent}>
                         <View style={styles.iconCircle}>
@@ -281,6 +314,11 @@ const styles = StyleSheet.create({
         justifyContent: 'center',
         alignItems: 'center',
         backgroundColor: '#f8fafc',
+    },
+    loadingText: {
+        marginTop: 12,
+        fontSize: 14,
+        color: '#64748b',
     },
     header: {
         paddingTop: 40,

@@ -7,14 +7,17 @@ import {
     TextInput,
     TouchableOpacity,
     Alert,
-    Platform,
+    ActivityIndicator,
+    Dimensions,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { supabase } from '../config/supabase';
+import { api } from '../config/api';
 import { format } from 'date-fns';
 
+const { width } = Dimensions.get('window');
+
 export default function AddTransactionScreen({ navigation }) {
-    const [type, setType] = useState('expense'); // expense or income
+    const [type, setType] = useState('expense');
     const [title, setTitle] = useState('');
     const [amount, setAmount] = useState('');
     const [categoryId, setCategoryId] = useState('');
@@ -22,6 +25,7 @@ export default function AddTransactionScreen({ navigation }) {
     const [notes, setNotes] = useState('');
     const [categories, setCategories] = useState([]);
     const [loading, setLoading] = useState(false);
+    const [fetchingCategories, setFetchingCategories] = useState(false);
 
     useEffect(() => {
         fetchCategories();
@@ -29,65 +33,88 @@ export default function AddTransactionScreen({ navigation }) {
 
     const fetchCategories = async () => {
         try {
-            const { data, error } = await supabase
-                .from('categories')
-                .select('*')
-                .eq('type', type)
-                .order('name');
+            setFetchingCategories(true);
+            console.log(`🔄 Fetching categories for type: ${type}`);
 
-            if (error) throw error;
-            setCategories(data || []);
+            // ✅ Menggunakan REST API
+            const data = await api.getCategoriesByType(type);
 
-            // Auto select first category if available
-            if (data && data.length > 0 && !categoryId) {
+            console.log('✅ Categories received:', data);
+
+            // ✅ Validasi response
+            if (!data || !Array.isArray(data)) {
+                console.warn('⚠️ Invalid categories data');
+                setCategories([]);
+                setCategoryId('');
+                return;
+            }
+
+            setCategories(data);
+
+            // Set kategori pertama sebagai default
+            if (data.length > 0) {
                 setCategoryId(data[0].id);
+            } else {
+                setCategoryId('');
             }
         } catch (error) {
-            Alert.alert('Error', error.message);
+            console.error('❌ fetchCategories error:', error);
+            Alert.alert('Error', error.message || 'Gagal memuat kategori');
+            setCategories([]);
+            setCategoryId('');
+        } finally {
+            setFetchingCategories(false);
         }
     };
 
     const handleSubmit = async () => {
-        // Validation
+        // Validasi input
         if (!title.trim()) {
             Alert.alert('Error', 'Judul harus diisi');
             return;
         }
 
-        if (!amount || parseFloat(amount) <= 0) {
+        const numAmount = parseFloat(amount);
+        if (!amount || isNaN(numAmount) || numAmount <= 0) {
             Alert.alert('Error', 'Jumlah harus lebih dari 0');
             return;
         }
 
         if (!categoryId) {
-            Alert.alert('Error', 'Pilih kategori terlebih dahulu');
+            Alert.alert('Error', 'Pilih kategori');
             return;
         }
 
         try {
             setLoading(true);
+            console.log('💾 Creating transaction...');
 
-            const { error } = await supabase.from('transactions').insert([
-                {
-                    title: title.trim(),
-                    amount: parseFloat(amount),
-                    category_id: categoryId,
-                    type: type,
-                    date: format(date, 'yyyy-MM-dd'),
-                    notes: notes.trim() || null,
-                },
-            ]);
+            // ✅ Struktur data sesuai dengan API
+            const newTransaction = {
+                title: title.trim(),
+                amount: numAmount,
+                category_id: categoryId,
+                type: type,
+                date: format(date, 'yyyy-MM-dd'),
+                notes: notes.trim() || null,
+            };
 
-            if (error) throw error;
+            console.log('📤 Transaction data:', newTransaction);
+
+            // ✅ Menggunakan REST API
+            const result = await api.createTransaction(newTransaction);
+
+            console.log('✅ Transaction created:', result);
 
             Alert.alert('Berhasil', 'Transaksi berhasil ditambahkan', [
                 {
                     text: 'OK',
-                    onPress: () => navigation.goBack(),
-                },
+                    onPress: () => navigation.goBack()
+                }
             ]);
         } catch (error) {
-            Alert.alert('Error', error.message);
+            console.error('❌ handleSubmit error:', error);
+            Alert.alert('Error', error.message || 'Gagal menambahkan transaksi');
         } finally {
             setLoading(false);
         }
@@ -113,10 +140,11 @@ export default function AddTransactionScreen({ navigation }) {
                         setType('expense');
                         setCategoryId('');
                     }}
+                    disabled={loading}
                 >
                     <Ionicons
                         name="arrow-up"
-                        size={20}
+                        size={18}
                         color={type === 'expense' ? '#fff' : '#64748b'}
                     />
                     <Text
@@ -124,6 +152,7 @@ export default function AddTransactionScreen({ navigation }) {
                             styles.typeButtonText,
                             type === 'expense' && styles.typeButtonTextActive,
                         ]}
+                        numberOfLines={1}
                     >
                         Pengeluaran
                     </Text>
@@ -139,10 +168,11 @@ export default function AddTransactionScreen({ navigation }) {
                         setType('income');
                         setCategoryId('');
                     }}
+                    disabled={loading}
                 >
                     <Ionicons
                         name="arrow-down"
-                        size={20}
+                        size={18}
                         color={type === 'income' ? '#fff' : '#64748b'}
                     />
                     <Text
@@ -150,6 +180,7 @@ export default function AddTransactionScreen({ navigation }) {
                             styles.typeButtonText,
                             type === 'income' && styles.typeButtonTextActive,
                         ]}
+                        numberOfLines={1}
                     >
                         Pemasukan
                     </Text>
@@ -160,18 +191,19 @@ export default function AddTransactionScreen({ navigation }) {
             <View style={styles.form}>
                 {/* Title */}
                 <View style={styles.inputGroup}>
-                    <Text style={styles.label}>Judul</Text>
+                    <Text style={styles.label}>Judul *</Text>
                     <TextInput
                         style={styles.input}
                         placeholder="Contoh: Makan siang"
                         value={title}
                         onChangeText={setTitle}
+                        editable={!loading}
                     />
                 </View>
 
                 {/* Amount */}
                 <View style={styles.inputGroup}>
-                    <Text style={styles.label}>Jumlah</Text>
+                    <Text style={styles.label}>Jumlah *</Text>
                     <View style={styles.amountInput}>
                         <Text style={styles.currency}>Rp</Text>
                         <TextInput
@@ -180,69 +212,86 @@ export default function AddTransactionScreen({ navigation }) {
                             value={formatCurrency(amount)}
                             onChangeText={(text) => setAmount(text.replace(/[^0-9]/g, ''))}
                             keyboardType="numeric"
+                            editable={!loading}
                         />
                     </View>
                 </View>
 
                 {/* Category */}
                 <View style={styles.inputGroup}>
-                    <Text style={styles.label}>Kategori</Text>
-                    <ScrollView
-                        horizontal
-                        showsHorizontalScrollIndicator={false}
-                        style={styles.categoriesScroll}
-                    >
-                        {categories.map((category) => (
-                            <TouchableOpacity
-                                key={category.id}
-                                style={[
-                                    styles.categoryItem,
-                                    categoryId === category.id && styles.categoryItemActive,
-                                    {
-                                        borderColor:
-                                            categoryId === category.id
-                                                ? category.color
-                                                : '#e2e8f0',
-                                        backgroundColor:
-                                            categoryId === category.id
-                                                ? category.color + '20'
-                                                : '#fff',
-                                    },
-                                ]}
-                                onPress={() => setCategoryId(category.id)}
-                            >
-                                <Text style={styles.categoryIcon}>{category.icon}</Text>
-                                <Text style={styles.categoryName}>{category.name}</Text>
-                            </TouchableOpacity>
-                        ))}
-                    </ScrollView>
+                    <Text style={styles.label}>Kategori *</Text>
+
+                    {fetchingCategories ? (
+                        <View style={styles.loadingCategories}>
+                            <ActivityIndicator size="small" color="#6366f1" />
+                            <Text style={styles.loadingText}>Memuat kategori...</Text>
+                        </View>
+                    ) : categories.length === 0 ? (
+                        <View style={styles.noCategories}>
+                            <Ionicons name="alert-circle-outline" size={20} color="#f59e0b" />
+                            <Text style={styles.noCategoriesText}>
+                                Tidak ada kategori untuk {type === 'income' ? 'pemasukan' : 'pengeluaran'}
+                            </Text>
+                        </View>
+                    ) : (
+                        <ScrollView
+                            horizontal
+                            showsHorizontalScrollIndicator={false}
+                            style={styles.categoriesScroll}
+                        >
+                            {categories.map((category) => (
+                                <TouchableOpacity
+                                    key={category.id}
+                                    style={[
+                                        styles.categoryItem,
+                                        categoryId === category.id && styles.categoryItemActive,
+                                        {
+                                            borderColor:
+                                                categoryId === category.id
+                                                    ? category.color
+                                                    : '#e2e8f0',
+                                            backgroundColor:
+                                                categoryId === category.id
+                                                    ? category.color + '20'
+                                                    : '#fff',
+                                        },
+                                    ]}
+                                    onPress={() => setCategoryId(category.id)}
+                                    disabled={loading}
+                                >
+                                    <Text style={styles.categoryIcon}>{category.icon}</Text>
+                                    <Text style={styles.categoryName} numberOfLines={2}>
+                                        {category.name}
+                                    </Text>
+                                </TouchableOpacity>
+                            ))}
+                        </ScrollView>
+                    )}
                 </View>
 
                 {/* Date */}
                 <View style={styles.inputGroup}>
                     <Text style={styles.label}>Tanggal</Text>
-                    <TouchableOpacity style={styles.dateInput}>
-                        <Ionicons name="calendar-outline" size={20} color="#64748b" />
-                        <Text style={styles.dateText}>
+                    <TouchableOpacity style={styles.dateInput} disabled={loading}>
+                        <Ionicons name="calendar-outline" size={18} color="#64748b" />
+                        <Text style={styles.dateText} numberOfLines={1}>
                             {format(date, 'dd MMMM yyyy')}
                         </Text>
                     </TouchableOpacity>
-                    <Text style={styles.hint}>
-                        Untuk saat ini tanggal default adalah hari ini
-                    </Text>
                 </View>
 
                 {/* Notes */}
                 <View style={styles.inputGroup}>
-                    <Text style={styles.label}>Catatan (opsional)</Text>
+                    <Text style={styles.label}>Catatan</Text>
                     <TextInput
                         style={[styles.input, styles.textArea]}
                         placeholder="Tambahkan catatan..."
                         value={notes}
                         onChangeText={setNotes}
                         multiline
-                        numberOfLines={4}
+                        numberOfLines={3}
                         textAlignVertical="top"
+                        editable={!loading}
                     />
                 </View>
 
@@ -251,14 +300,19 @@ export default function AddTransactionScreen({ navigation }) {
                     style={[
                         styles.submitButton,
                         { backgroundColor: type === 'income' ? '#059669' : '#dc2626' },
-                        loading && styles.submitButtonDisabled,
+                        (loading || categories.length === 0) && styles.submitButtonDisabled,
                     ]}
                     onPress={handleSubmit}
-                    disabled={loading}
+                    disabled={loading || categories.length === 0}
                 >
-                    <Text style={styles.submitButtonText}>
-                        {loading ? 'Menyimpan...' : 'Simpan Transaksi'}
-                    </Text>
+                    {loading ? (
+                        <>
+                            <ActivityIndicator color="#fff" size="small" />
+                            <Text style={styles.submitButtonText}>Menyimpan...</Text>
+                        </>
+                    ) : (
+                        <Text style={styles.submitButtonText}>Simpan Transaksi</Text>
+                    )}
                 </TouchableOpacity>
             </View>
         </ScrollView>
@@ -272,20 +326,22 @@ const styles = StyleSheet.create({
     },
     typeSelector: {
         flexDirection: 'row',
-        padding: 20,
-        gap: 12,
+        paddingHorizontal: 16,
+        paddingTop: 16,
+        paddingBottom: 8,
+        gap: 10,
     },
     typeButton: {
         flex: 1,
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'center',
-        padding: 16,
-        borderRadius: 12,
-        gap: 8,
+        paddingVertical: 12,
+        borderRadius: 10,
+        gap: 6,
     },
     typeButtonText: {
-        fontSize: 16,
+        fontSize: 13,
         fontWeight: '600',
         color: '#64748b',
     },
@@ -293,25 +349,26 @@ const styles = StyleSheet.create({
         color: '#fff',
     },
     form: {
-        padding: 20,
-        paddingTop: 0,
+        paddingHorizontal: 16,
+        paddingBottom: 16,
     },
     inputGroup: {
-        marginBottom: 24,
+        marginBottom: 16,
     },
     label: {
-        fontSize: 14,
+        fontSize: 13,
         fontWeight: '600',
         color: '#1e293b',
-        marginBottom: 8,
+        marginBottom: 6,
     },
     input: {
         backgroundColor: '#fff',
         borderWidth: 1,
         borderColor: '#e2e8f0',
-        borderRadius: 12,
-        padding: 16,
-        fontSize: 16,
+        borderRadius: 10,
+        paddingHorizontal: 12,
+        paddingVertical: 12,
+        fontSize: 14,
         color: '#1e293b',
     },
     amountInput: {
@@ -320,41 +377,73 @@ const styles = StyleSheet.create({
         backgroundColor: '#fff',
         borderWidth: 1,
         borderColor: '#e2e8f0',
-        borderRadius: 12,
-        paddingHorizontal: 16,
+        borderRadius: 10,
+        paddingHorizontal: 12,
     },
     currency: {
-        fontSize: 20,
+        fontSize: 16,
         fontWeight: '600',
         color: '#64748b',
-        marginRight: 8,
+        marginRight: 6,
     },
     inputAmount: {
         flex: 1,
-        padding: 16,
+        paddingVertical: 12,
         paddingLeft: 0,
-        fontSize: 24,
+        fontSize: 20,
         fontWeight: '600',
         color: '#1e293b',
     },
+    loadingCategories: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'center',
+        padding: 16,
+        backgroundColor: '#fff',
+        borderRadius: 10,
+        gap: 10,
+    },
+    loadingText: {
+        fontSize: 12,
+        color: '#64748b',
+    },
+    noCategories: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'center',
+        padding: 12,
+        backgroundColor: '#fffbeb',
+        borderRadius: 10,
+        borderWidth: 1,
+        borderColor: '#fef3c7',
+        gap: 8,
+    },
+    noCategoriesText: {
+        fontSize: 12,
+        color: '#78350f',
+    },
     categoriesScroll: {
-        marginHorizontal: -20,
-        paddingHorizontal: 20,
+        marginHorizontal: -16,
+        paddingHorizontal: 16,
     },
     categoryItem: {
         alignItems: 'center',
-        padding: 12,
-        borderRadius: 12,
+        paddingHorizontal: 10,
+        paddingVertical: 10,
+        borderRadius: 10,
         borderWidth: 2,
-        marginRight: 12,
-        minWidth: 80,
+        marginRight: 8,
+        width: (width - 64) / 3.5,
+    },
+    categoryItemActive: {
+        transform: [{ scale: 1.02 }],
     },
     categoryIcon: {
-        fontSize: 32,
-        marginBottom: 8,
+        fontSize: 24,
+        marginBottom: 4,
     },
     categoryName: {
-        fontSize: 12,
+        fontSize: 10,
         fontWeight: '500',
         color: '#1e293b',
         textAlign: 'center',
@@ -365,36 +454,36 @@ const styles = StyleSheet.create({
         backgroundColor: '#fff',
         borderWidth: 1,
         borderColor: '#e2e8f0',
-        borderRadius: 12,
-        padding: 16,
-        gap: 12,
+        borderRadius: 10,
+        paddingHorizontal: 12,
+        paddingVertical: 12,
+        gap: 10,
     },
     dateText: {
-        fontSize: 16,
+        fontSize: 14,
         color: '#1e293b',
         fontWeight: '500',
-    },
-    hint: {
-        fontSize: 12,
-        color: '#94a3b8',
-        marginTop: 8,
+        flex: 1,
     },
     textArea: {
-        height: 100,
-        paddingTop: 16,
+        height: 80,
+        paddingTop: 12,
     },
     submitButton: {
-        padding: 18,
-        borderRadius: 12,
+        paddingVertical: 14,
+        borderRadius: 10,
         alignItems: 'center',
         marginTop: 8,
+        flexDirection: 'row',
+        justifyContent: 'center',
+        gap: 8,
     },
     submitButtonDisabled: {
         opacity: 0.6,
     },
     submitButtonText: {
         color: '#fff',
-        fontSize: 16,
+        fontSize: 14,
         fontWeight: '600',
     },
 });

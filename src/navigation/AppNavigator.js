@@ -220,8 +220,7 @@ function CategoriesStack() {
 }
 
 export default function AppNavigator() {
-    // HAPUS <NavigationContainer> wrapper!
-    // Langsung return <Tab.Navigator>
+
     return (
         <Tab.Navigator
             screenOptions={({ route }) => ({

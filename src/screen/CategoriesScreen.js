@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { useFocusEffect } from '@react-navigation/native';
 import {
     View,
     Text,
@@ -7,10 +8,9 @@ import {
     TouchableOpacity,
     Alert,
     RefreshControl,
-    Animated,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { supabase } from '../config/supabase';
+import { api } from '../config/api';
 
 export default function CategoriesScreen({ navigation }) {
     const [categories, setCategories] = useState([]);
@@ -20,42 +20,28 @@ export default function CategoriesScreen({ navigation }) {
     const [refreshing, setRefreshing] = useState(false);
     const [categoryStats, setCategoryStats] = useState({});
 
-    useEffect(() => {
-        fetchCategories();
-        fetchCategoryStats();
-
-        // Set up listener
-        const subscription = supabase
-            .channel('categories_changes')
-            .on('postgres_changes',
-                { event: '*', schema: 'public', table: 'transactions' },
-                () => {
-                    fetchCategoryStats();
-                }
-            )
-            .subscribe();
-
-        return () => {
-            subscription.unsubscribe();
-        };
-    }, []);
-
-    useEffect(() => {
-        filterCategories();
-    }, [categories, filter]);
-
     const fetchCategories = async () => {
         try {
             setLoading(true);
-            const { data, error } = await supabase
-                .from('categories')
-                .select('*')
-                .order('name');
+            console.log('🔄 Fetching categories...');
 
-            if (error) throw error;
-            setCategories(data || []);
+            // ✅ Menggunakan REST API
+            const data = await api.getCategories();
+
+            console.log('✅ Categories fetched:', data?.length);
+
+            // ✅ Validasi response
+            if (!data || !Array.isArray(data)) {
+                console.warn('⚠️ Invalid categories data');
+                setCategories([]);
+                return;
+            }
+
+            setCategories(data);
         } catch (error) {
-            Alert.alert('Error', error.message);
+            console.error('❌ fetchCategories error:', error);
+            Alert.alert('Error', error.message || 'Gagal memuat kategori');
+            setCategories([]);
         } finally {
             setLoading(false);
         }
@@ -63,28 +49,52 @@ export default function CategoriesScreen({ navigation }) {
 
     const fetchCategoryStats = async () => {
         try {
-            const { data, error } = await supabase
-                .from('transactions')
-                .select('category_id, amount');
+            console.log('🔄 Fetching category stats...');
 
-            if (error) throw error;
+            // ✅ Menggunakan REST API - fetch semua transaksi
+            const transactions = await api.getTransactions();
+
+            console.log('📊 Transactions for stats:', transactions?.length);
+
+            // ✅ Validasi data
+            if (!transactions || !Array.isArray(transactions)) {
+                console.warn('⚠️ Invalid transactions data');
+                setCategoryStats({});
+                return;
+            }
 
             // Calculate stats per category
             const stats = {};
-            data?.forEach(transaction => {
+            transactions.forEach(transaction => {
                 const catId = transaction.category_id;
+                if (!catId) return;
+
                 if (!stats[catId]) {
                     stats[catId] = { count: 0, total: 0 };
                 }
                 stats[catId].count += 1;
-                stats[catId].total += parseFloat(transaction.amount);
+                stats[catId].total += parseFloat(transaction.amount || 0);
             });
 
+            console.log('✅ Category stats calculated:', Object.keys(stats).length);
             setCategoryStats(stats);
         } catch (error) {
-            console.error('Error fetching stats:', error);
+            console.error('❌ fetchCategoryStats error:', error);
+            setCategoryStats({});
         }
     };
+
+    // ✅ AUTO REFRESH saat screen di-focus
+    useFocusEffect(
+        useCallback(() => {
+            fetchCategories();
+            fetchCategoryStats();
+        }, [])
+    );
+
+    useEffect(() => {
+        filterCategories();
+    }, [categories, filter]);
 
     const filterCategories = () => {
         if (filter === 'all') {
@@ -111,37 +121,14 @@ export default function CategoriesScreen({ navigation }) {
 
     const renderCategory = ({ item, index }) => {
         const stats = categoryStats[item.id] || { count: 0, total: 0 };
-        const animatedValue = new Animated.Value(0);
-
-        Animated.timing(animatedValue, {
-            toValue: 1,
-            duration: 300,
-            delay: index * 50,
-            useNativeDriver: true,
-        }).start();
 
         return (
-            <Animated.View
-                style={[
-                    styles.categoryCard,
-                    {
-                        opacity: animatedValue,
-                        transform: [
-                            {
-                                translateY: animatedValue.interpolate({
-                                    inputRange: [0, 1],
-                                    outputRange: [20, 0],
-                                }),
-                            },
-                        ],
-                    },
-                ]}
+            <TouchableOpacity
+                style={styles.categoryCard}
+                onPress={() => navigation.navigate('CategoryDetail', { id: item.id })}
+                activeOpacity={0.7}
             >
-                <TouchableOpacity
-                    style={styles.categoryContent}
-                    onPress={() => navigation.navigate('CategoryDetail', { id: item.id })}
-                    activeOpacity={0.7}
-                >
+                <View style={styles.categoryContent}>
                     <View style={styles.categoryLeft}>
                         <View
                             style={[
@@ -194,8 +181,8 @@ export default function CategoriesScreen({ navigation }) {
                         </Text>
                         <Ionicons name="chevron-forward" size={20} color="#cbd5e1" />
                     </View>
-                </TouchableOpacity>
-            </Animated.View>
+                </View>
+            </TouchableOpacity>
         );
     };
 
@@ -308,13 +295,19 @@ export default function CategoriesScreen({ navigation }) {
                     <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />
                 }
                 ListEmptyComponent={
-                    <View style={styles.emptyState}>
-                        <Ionicons name="file-tray-outline" size={64} color="#cbd5e1" />
-                        <Text style={styles.emptyText}>Tidak ada kategori</Text>
-                        <Text style={styles.emptySubtext}>
-                            Kategori akan muncul di sini
-                        </Text>
-                    </View>
+                    loading ? (
+                        <View style={styles.emptyState}>
+                            <Text style={styles.emptyText}>Memuat kategori...</Text>
+                        </View>
+                    ) : (
+                        <View style={styles.emptyState}>
+                            <Ionicons name="file-tray-outline" size={64} color="#cbd5e1" />
+                            <Text style={styles.emptyText}>Tidak ada kategori</Text>
+                            <Text style={styles.emptySubtext}>
+                                Kategori akan muncul di sini
+                            </Text>
+                        </View>
+                    )
                 }
             />
         </View>

@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useCallback } from 'react';
+import { useFocusEffect } from '@react-navigation/native';
 import {
     View,
     Text,
@@ -9,7 +10,7 @@ import {
     Alert,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { supabase } from '../config/supabase';
+import { api } from '../config/api';
 import { PieChart, BarChart } from 'react-native-chart-kit';
 import {
     format,
@@ -25,18 +26,14 @@ const screenWidth = Dimensions.get('window').width;
 export default function StatisticsScreen() {
     const [transactions, setTransactions] = useState([]);
     const [categories, setCategories] = useState([]);
-    const [timeRange, setTimeRange] = useState('month'); // month, 3months, 6months, year
+    const [timeRange, setTimeRange] = useState('month');
     const [loading, setLoading] = useState(true);
-
-    useEffect(() => {
-        fetchData();
-    }, [timeRange]);
 
     const fetchData = async () => {
         try {
             setLoading(true);
+            console.log('🔄 Fetching statistics data...');
 
-            // Calculate date range
             const endDate = new Date();
             let startDate;
 
@@ -57,31 +54,54 @@ export default function StatisticsScreen() {
                     startDate = startOfMonth(endDate);
             }
 
-            // Fetch transactions
-            const { data: trans, error: transError } = await supabase
-                .from('transactions')
-                .select('*, categories(name, icon, color)')
-                .gte('date', format(startDate, 'yyyy-MM-dd'))
-                .lte('date', format(endDate, 'yyyy-MM-dd'))
-                .order('date', { ascending: true });
+            // ✅ Fetch transactions dari REST API
+            const allTransactions = await api.getTransactions();
 
-            if (transError) throw transError;
+            // ✅ Validasi data
+            if (!allTransactions || !Array.isArray(allTransactions)) {
+                console.warn('⚠️ Invalid transactions data');
+                setTransactions([]);
+                setCategories([]);
+                return;
+            }
 
-            // Fetch categories
-            const { data: cats, error: catsError } = await supabase
-                .from('categories')
-                .select('*');
+            // ✅ Filter by date range di client-side
+            const filteredTrans = allTransactions.filter(t => {
+                const transDate = new Date(t.date);
+                return transDate >= startDate && transDate <= endDate;
+            });
 
-            if (catsError) throw catsError;
+            // ✅ Sort by date ascending untuk chart
+            filteredTrans.sort((a, b) => {
+                const dateA = new Date(a.date);
+                const dateB = new Date(b.date);
+                return dateA - dateB;
+            });
 
-            setTransactions(trans || []);
-            setCategories(cats || []);
+            console.log('✅ Filtered transactions:', filteredTrans.length);
+
+            // ✅ Fetch categories dari REST API
+            const allCategories = await api.getCategories();
+
+            console.log('✅ Categories fetched:', allCategories?.length);
+
+            setTransactions(filteredTrans);
+            setCategories(allCategories || []);
         } catch (error) {
-            Alert.alert('Error', error.message);
+            console.error('❌ fetchData error:', error);
+            Alert.alert('Error', error.message || 'Gagal memuat data statistik');
+            setTransactions([]);
+            setCategories([]);
         } finally {
             setLoading(false);
         }
     };
+
+    useFocusEffect(
+        useCallback(() => {
+            fetchData();
+        }, [timeRange])
+    );
 
     const formatCurrency = (amount) => {
         return new Intl.NumberFormat('id-ID', {
@@ -91,20 +111,19 @@ export default function StatisticsScreen() {
         }).format(amount);
     };
 
-    // Calculate statistics
     const totalIncome = transactions
         .filter(t => t.type === 'income')
-        .reduce((sum, t) => sum + parseFloat(t.amount), 0);
+        .reduce((sum, t) => sum + parseFloat(t.amount || 0), 0);
 
     const totalExpense = transactions
         .filter(t => t.type === 'expense')
-        .reduce((sum, t) => sum + parseFloat(t.amount), 0);
+        .reduce((sum, t) => sum + parseFloat(t.amount || 0), 0);
 
     const balance = totalIncome - totalExpense;
     const savingRate =
         totalIncome > 0 ? ((totalIncome - totalExpense) / totalIncome) * 100 : 0;
 
-    // Prepare pie chart data for expenses by category
+    // Calculate expenses by category
     const expensesByCategory = {};
     transactions
         .filter(t => t.type === 'expense')
@@ -114,7 +133,7 @@ export default function StatisticsScreen() {
             if (!expensesByCategory[catName]) {
                 expensesByCategory[catName] = { total: 0, color: catColor };
             }
-            expensesByCategory[catName].total += parseFloat(t.amount);
+            expensesByCategory[catName].total += parseFloat(t.amount || 0);
         });
 
     const pieChartData = Object.entries(expensesByCategory)
@@ -128,7 +147,7 @@ export default function StatisticsScreen() {
             legendFontSize: 12,
         }));
 
-    // Prepare monthly trend data
+    // Calculate monthly data
     const endDate = new Date();
     const startDate =
         timeRange === 'month'
@@ -152,11 +171,11 @@ export default function StatisticsScreen() {
 
         const income = monthTransactions
             .filter(t => t.type === 'income')
-            .reduce((sum, t) => sum + parseFloat(t.amount), 0);
+            .reduce((sum, t) => sum + parseFloat(t.amount || 0), 0);
 
         const expense = monthTransactions
             .filter(t => t.type === 'expense')
-            .reduce((sum, t) => sum + parseFloat(t.amount), 0);
+            .reduce((sum, t) => sum + parseFloat(t.amount || 0), 0);
 
         return {
             month: format(month, 'MMM', { locale: id }),
@@ -165,11 +184,20 @@ export default function StatisticsScreen() {
         };
     });
 
+    // Format label chart berdasarkan jumlah bulan
+    const formatChartLabels = () => {
+        if (monthlyData.length <= 6) {
+            return monthlyData.map(m => m.month);
+        } else {
+            return monthlyData.map(m => m.month.substring(0, 3));
+        }
+    };
+
     const barChartData = {
-        labels: monthlyData.map(m => m.month),
+        labels: formatChartLabels(),
         datasets: [
             {
-                data: monthlyData.map(m => m.income / 1000), // Divide by 1000 for better display
+                data: monthlyData.map(m => m.income / 1000),
                 color: () => '#059669',
             },
             {
@@ -277,58 +305,80 @@ export default function StatisticsScreen() {
             {monthlyData.length > 0 && (
                 <View style={styles.chartCard}>
                     <Text style={styles.chartTitle}>Tren Bulanan</Text>
-                    <BarChart
-                        data={barChartData}
-                        width={screenWidth - 40}
-                        height={220}
-                        chartConfig={{
-                            backgroundColor: '#fff',
-                            backgroundGradientFrom: '#fff',
-                            backgroundGradientTo: '#fff',
-                            decimalPlaces: 0,
-                            color: (opacity = 1) => `rgba(99, 102, 241, ${opacity})`,
-                            labelColor: (opacity = 1) => `rgba(100, 116, 139, ${opacity})`,
-                            style: {
-                                borderRadius: 16,
-                            },
-                            propsForLabels: {
-                                fontSize: 11,
-                            },
-                        }}
-                        style={styles.chart}
-                        fromZero
-                        showBarTops={false}
-                        withInnerLines={false}
-                        segments={4}
-                    />
-                    <Text style={styles.chartNote}>*Dalam ribuan rupiah</Text>
+                    <ScrollView
+                        horizontal
+                        showsHorizontalScrollIndicator={false}
+                        contentContainerStyle={styles.chartScrollContent}
+                    >
+                        <BarChart
+                            data={barChartData}
+                            width={Math.max(screenWidth - 40, monthlyData.length * 45)}
+                            height={220}
+                            chartConfig={{
+                                backgroundColor: '#fff',
+                                backgroundGradientFrom: '#fff',
+                                backgroundGradientTo: '#fff',
+                                decimalPlaces: 0,
+                                color: (opacity = 1) => `rgba(99, 102, 241, ${opacity})`,
+                                labelColor: (opacity = 1) => `rgba(100, 116, 139, ${opacity})`,
+                                style: {
+                                    borderRadius: 16,
+                                },
+                                propsForLabels: {
+                                    fontSize: 10,
+                                },
+                            }}
+                            style={styles.chart}
+                            fromZero
+                            showBarTops={false}
+                            withInnerLines={false}
+                            segments={4}
+                        />
+                    </ScrollView>
+                    <Text style={styles.chartNote}>
+                        *Dalam ribuan rupiah • Geser untuk melihat semua bulan
+                    </Text>
                 </View>
             )}
 
-            {/* Expense by Category Pie Chart */}
+            {/* Expense by Category */}
             {pieChartData.length > 0 && (
                 <View style={styles.chartCard}>
                     <Text style={styles.chartTitle}>Pengeluaran per Kategori</Text>
-                    <PieChart
-                        data={pieChartData}
-                        width={screenWidth - 40}
-                        height={200}
-                        chartConfig={{
-                            color: (opacity = 1) => `rgba(0, 0, 0, ${opacity})`,
-                        }}
-                        accessor="amount"
-                        backgroundColor="transparent"
-                        paddingLeft="15"
-                        absolute
-                    />
-                    <View style={styles.legendContainer}>
+
+                    <View style={styles.pieChartContainer}>
+                        <PieChart
+                            data={pieChartData.map(item => ({
+                                ...item,
+                                name: '',
+                            }))}
+                            width={screenWidth - 80}
+                            height={180}
+                            chartConfig={{
+                                color: (opacity = 1) => `rgba(0, 0, 0, ${opacity})`,
+                            }}
+                            accessor="amount"
+                            backgroundColor="transparent"
+                            paddingLeft="0"
+                            absolute
+                            hasLegend={false}
+                        />
+                    </View>
+
+                    <View style={styles.customLegend}>
                         {pieChartData.map((item, index) => (
                             <View key={index} style={styles.legendItem}>
                                 <View
-                                    style={[styles.legendColor, { backgroundColor: item.color }]}
+                                    style={[
+                                        styles.legendDot,
+                                        { backgroundColor: item.color },
+                                    ]}
                                 />
-                                <Text style={styles.legendText}>
-                                    {item.name}: {formatCurrency(item.amount)}
+                                <Text style={styles.legendText} numberOfLines={1}>
+                                    {item.name}
+                                </Text>
+                                <Text style={styles.legendAmount}>
+                                    {formatCurrency(item.amount)}
                                 </Text>
                             </View>
                         ))}
@@ -337,34 +387,36 @@ export default function StatisticsScreen() {
             )}
 
             {/* Top Categories */}
-            <View style={styles.topCategoriesCard}>
-                <Text style={styles.sectionTitle}>Top 5 Kategori Pengeluaran</Text>
-                {pieChartData.slice(0, 5).map((item, index) => {
-                    const percentage = (item.amount / totalExpense) * 100;
-                    return (
-                        <View key={index} style={styles.categoryItem}>
-                            <View style={styles.categoryLeft}>
-                                <Text style={styles.categoryRank}>#{index + 1}</Text>
-                                <View
-                                    style={[
-                                        styles.categoryDot,
-                                        { backgroundColor: item.color },
-                                    ]}
-                                />
-                                <Text style={styles.categoryName}>{item.name}</Text>
+            {pieChartData.length > 0 && (
+                <View style={styles.topCategoriesCard}>
+                    <Text style={styles.sectionTitle}>Top 5 Kategori Pengeluaran</Text>
+                    {pieChartData.map((item, index) => {
+                        const percentage = (item.amount / totalExpense) * 100;
+                        return (
+                            <View key={index} style={styles.categoryItem}>
+                                <View style={styles.categoryLeft}>
+                                    <Text style={styles.categoryRank}>#{index + 1}</Text>
+                                    <View
+                                        style={[
+                                            styles.categoryDot,
+                                            { backgroundColor: item.color },
+                                        ]}
+                                    />
+                                    <Text style={styles.categoryName}>{item.name}</Text>
+                                </View>
+                                <View style={styles.categoryRight}>
+                                    <Text style={styles.categoryAmount}>
+                                        {formatCurrency(item.amount)}
+                                    </Text>
+                                    <Text style={styles.categoryPercentage}>
+                                        {percentage.toFixed(1)}%
+                                    </Text>
+                                </View>
                             </View>
-                            <View style={styles.categoryRight}>
-                                <Text style={styles.categoryAmount}>
-                                    {formatCurrency(item.amount)}
-                                </Text>
-                                <Text style={styles.categoryPercentage}>
-                                    {percentage.toFixed(1)}%
-                                </Text>
-                            </View>
-                        </View>
-                    );
-                })}
-            </View>
+                        );
+                    })}
+                </View>
+            )}
 
             {/* Financial Health Tips */}
             <View style={styles.tipsCard}>
@@ -491,7 +543,7 @@ const styles = StyleSheet.create({
         marginBottom: 12,
     },
     summaryLabel: {
-        fontSize: 13,
+        fontSize: 11,
         color: '#64748b',
         marginBottom: 8,
     },
@@ -526,29 +578,43 @@ const styles = StyleSheet.create({
         marginVertical: 8,
         borderRadius: 16,
     },
+    chartScrollContent: {
+        paddingRight: 20,
+    },
     chartNote: {
         fontSize: 11,
         color: '#94a3b8',
         textAlign: 'center',
         marginTop: 8,
     },
-    legendContainer: {
-        marginTop: 16,
+    pieChartContainer: {
+        alignItems: 'center',
+        marginBottom: 16,
+    },
+    customLegend: {
+        gap: 10,
     },
     legendItem: {
         flexDirection: 'row',
         alignItems: 'center',
-        marginBottom: 8,
+        gap: 10,
+        paddingVertical: 6,
     },
-    legendColor: {
+    legendDot: {
         width: 12,
         height: 12,
         borderRadius: 6,
-        marginRight: 8,
     },
     legendText: {
+        flex: 1,
         fontSize: 13,
-        color: '#64748b',
+        color: '#475569',
+        fontWeight: '500',
+    },
+    legendAmount: {
+        fontSize: 13,
+        color: '#1e293b',
+        fontWeight: '600',
     },
     topCategoriesCard: {
         backgroundColor: '#fff',

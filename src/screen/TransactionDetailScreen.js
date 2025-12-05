@@ -7,16 +7,20 @@ import {
     TouchableOpacity,
     Alert,
     ActivityIndicator,
+    Dimensions,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { supabase } from '../config/supabase';
+import { api } from '../config/api';
 import { format } from 'date-fns';
 import { id } from 'date-fns/locale';
+
+const { width } = Dimensions.get('window');
 
 export default function TransactionDetailScreen({ route, navigation }) {
     const { id: transactionId } = route.params;
     const [transaction, setTransaction] = useState(null);
     const [loading, setLoading] = useState(true);
+    const [deleting, setDeleting] = useState(false);
 
     useEffect(() => {
         fetchTransactionDetail();
@@ -25,19 +29,22 @@ export default function TransactionDetailScreen({ route, navigation }) {
     const fetchTransactionDetail = async () => {
         try {
             setLoading(true);
-            const { data, error } = await supabase
-                .from('transactions')
-                .select(`
-          *,
-          categories (name, icon, color, type)
-        `)
-                .eq('id', transactionId)
-                .single();
+            console.log(`🔄 Fetching transaction detail: ${transactionId}`);
 
-            if (error) throw error;
+            // ✅ Menggunakan REST API
+            const data = await api.getTransactionById(transactionId);
+
+            console.log('✅ Transaction detail:', data);
+
+            // ✅ Validasi data
+            if (!data) {
+                throw new Error('Transaksi tidak ditemukan');
+            }
+
             setTransaction(data);
         } catch (error) {
-            Alert.alert('Error', error.message);
+            console.error('❌ fetchTransactionDetail error:', error);
+            Alert.alert('Error', error.message || 'Gagal memuat detail transaksi');
             navigation.goBack();
         } finally {
             setLoading(false);
@@ -47,7 +54,7 @@ export default function TransactionDetailScreen({ route, navigation }) {
     const handleDelete = () => {
         Alert.alert(
             'Hapus Transaksi',
-            'Apakah Anda yakin ingin menghapus transaksi ini?',
+            'Yakin ingin menghapus transaksi ini?',
             [
                 { text: 'Batal', style: 'cancel' },
                 {
@@ -55,17 +62,25 @@ export default function TransactionDetailScreen({ route, navigation }) {
                     style: 'destructive',
                     onPress: async () => {
                         try {
-                            const { error } = await supabase
-                                .from('transactions')
-                                .delete()
-                                .eq('id', transactionId);
+                            setDeleting(true);
+                            console.log(`🗑️ Deleting transaction: ${transactionId}`);
 
-                            if (error) throw error;
+                            // ✅ Menggunakan REST API untuk delete
+                            await api.deleteTransaction(transactionId);
 
-                            Alert.alert('Berhasil', 'Transaksi berhasil dihapus');
+                            console.log('✅ Transaction deleted');
+
+                            // Delay sebelum alert agar smooth
+                            setTimeout(() => {
+                                Alert.alert('Berhasil', 'Transaksi berhasil dihapus');
+                            }, 100);
+
                             navigation.goBack();
+
                         } catch (error) {
-                            Alert.alert('Error', error.message);
+                            console.error('❌ Delete error:', error);
+                            Alert.alert('Error', error.message || 'Gagal menghapus transaksi');
+                            setDeleting(false);
                         }
                     },
                 },
@@ -74,17 +89,19 @@ export default function TransactionDetailScreen({ route, navigation }) {
     };
 
     const formatCurrency = (amount) => {
+        const num = typeof amount === 'string' ? parseFloat(amount) : Number(amount);
         return new Intl.NumberFormat('id-ID', {
             style: 'currency',
             currency: 'IDR',
             minimumFractionDigits: 0,
-        }).format(amount);
+        }).format(num);
     };
 
     if (loading) {
         return (
             <View style={styles.loadingContainer}>
                 <ActivityIndicator size="large" color="#6366f1" />
+                <Text style={styles.loadingText}>Memuat detail...</Text>
             </View>
         );
     }
@@ -92,7 +109,8 @@ export default function TransactionDetailScreen({ route, navigation }) {
     if (!transaction) {
         return (
             <View style={styles.loadingContainer}>
-                <Text>Transaksi tidak ditemukan</Text>
+                <Ionicons name="alert-circle-outline" size={48} color="#cbd5e1" />
+                <Text style={styles.emptyText}>Transaksi tidak ditemukan</Text>
             </View>
         );
     }
@@ -112,7 +130,7 @@ export default function TransactionDetailScreen({ route, navigation }) {
                 <Text style={styles.amountLabel}>
                     {transaction.type === 'income' ? 'Pemasukan' : 'Pengeluaran'}
                 </Text>
-                <Text style={styles.amount}>
+                <Text style={styles.amount} numberOfLines={1} adjustsFontSizeToFit>
                     {transaction.type === 'income' ? '+' : '-'}
                     {formatCurrency(transaction.amount)}
                 </Text>
@@ -127,14 +145,18 @@ export default function TransactionDetailScreen({ route, navigation }) {
                         <View
                             style={[
                                 styles.categoryIconSmall,
-                                { backgroundColor: transaction.categories?.color + '20' },
+                                {
+                                    backgroundColor: transaction.categories?.color
+                                        ? `${transaction.categories.color}20`
+                                        : '#f1f5f920'
+                                },
                             ]}
                         >
                             <Text style={styles.categoryEmojiSmall}>
                                 {transaction.categories?.icon || '💰'}
                             </Text>
                         </View>
-                        <Text style={styles.detailValue}>
+                        <Text style={styles.detailValue} numberOfLines={2}>
                             {transaction.categories?.name || 'Tanpa Kategori'}
                         </Text>
                     </View>
@@ -143,7 +165,9 @@ export default function TransactionDetailScreen({ route, navigation }) {
                 {/* Title */}
                 <View style={styles.detailRow}>
                     <Text style={styles.detailLabel}>Judul</Text>
-                    <Text style={styles.detailValue}>{transaction.title}</Text>
+                    <Text style={styles.detailValue} numberOfLines={3}>
+                        {transaction.title}
+                    </Text>
                 </View>
 
                 {/* Date */}
@@ -158,29 +182,53 @@ export default function TransactionDetailScreen({ route, navigation }) {
                 {transaction.notes && (
                     <View style={styles.detailRow}>
                         <Text style={styles.detailLabel}>Catatan</Text>
-                        <Text style={styles.detailValueMultiline}>{transaction.notes}</Text>
+                        <Text style={styles.detailValueMultiline}>
+                            {transaction.notes}
+                        </Text>
                     </View>
                 )}
 
                 {/* Created At */}
-                <View style={styles.detailRow}>
-                    <Text style={styles.detailLabel}>Dibuat pada</Text>
-                    <Text style={styles.detailValue}>
-                        {format(
-                            new Date(transaction.created_at),
-                            'dd MMM yyyy, HH:mm',
-                            { locale: id }
-                        )}
-                    </Text>
-                </View>
+                {transaction.created_at && (
+                    <View style={styles.detailRow}>
+                        <Text style={styles.detailLabel}>Dibuat pada</Text>
+                        <Text style={styles.detailValue}>
+                            {format(
+                                new Date(transaction.created_at),
+                                'dd MMM yyyy, HH:mm',
+                                { locale: id }
+                            )}
+                        </Text>
+                    </View>
+                )}
             </View>
 
             {/* Action Buttons */}
             <View style={styles.actionButtons}>
-                <TouchableOpacity style={styles.deleteButton} onPress={handleDelete}>
-                    <Ionicons name="trash-outline" size={20} color="#fff" />
-                    <Text style={styles.deleteButtonText}>Hapus Transaksi</Text>
+                <TouchableOpacity
+                    style={[
+                        styles.deleteButton,
+                        deleting && styles.deleteButtonDisabled
+                    ]}
+                    onPress={handleDelete}
+                    disabled={deleting}
+                >
+                    {deleting ? (
+                        <>
+                            <ActivityIndicator color="#fff" size="small" />
+                            <Text style={styles.deleteButtonText}>Menghapus...</Text>
+                        </>
+                    ) : (
+                        <>
+                            <Ionicons name="trash-outline" size={18} color="#fff" />
+                            <Text style={styles.deleteButtonText}>Hapus Transaksi</Text>
+                        </>
+                    )}
                 </TouchableOpacity>
+
+                <Text style={styles.warningText}>
+                    ⚠️ Tindakan ini tidak dapat dibatalkan
+                </Text>
             </View>
         </ScrollView>
     );
@@ -196,89 +244,112 @@ const styles = StyleSheet.create({
         justifyContent: 'center',
         alignItems: 'center',
         backgroundColor: '#f8fafc',
+        padding: 20,
+    },
+    loadingText: {
+        marginTop: 10,
+        fontSize: 12,
+        color: '#64748b',
+    },
+    emptyText: {
+        fontSize: 14,
+        color: '#64748b',
+        marginTop: 12,
     },
     amountCard: {
-        margin: 20,
-        padding: 32,
-        borderRadius: 20,
+        marginHorizontal: 16,
+        marginTop: 16,
+        marginBottom: 12,
+        paddingVertical: 24,
+        paddingHorizontal: 16,
+        borderRadius: 16,
         alignItems: 'center',
         shadowColor: '#000',
-        shadowOffset: { width: 0, height: 4 },
-        shadowOpacity: 0.2,
-        shadowRadius: 8,
-        elevation: 8,
+        shadowOffset: { width: 0, height: 3 },
+        shadowOpacity: 0.15,
+        shadowRadius: 6,
+        elevation: 6,
     },
     amountLabel: {
-        fontSize: 16,
+        fontSize: 13,
         color: '#fff',
         opacity: 0.9,
-        marginBottom: 8,
+        marginBottom: 6,
         fontWeight: '500',
     },
     amount: {
-        fontSize: 42,
+        fontSize: Math.min(width * 0.09, 36),
         fontWeight: 'bold',
         color: '#fff',
     },
     detailsContainer: {
         backgroundColor: '#fff',
-        margin: 20,
-        marginTop: 0,
-        borderRadius: 16,
-        padding: 20,
+        marginHorizontal: 16,
+        marginBottom: 12,
+        borderRadius: 12,
+        padding: 16,
     },
     detailRow: {
-        paddingVertical: 16,
+        paddingVertical: 12,
         borderBottomWidth: 1,
         borderBottomColor: '#f1f5f9',
     },
     detailLabel: {
-        fontSize: 14,
+        fontSize: 12,
         color: '#64748b',
-        marginBottom: 8,
+        marginBottom: 6,
         fontWeight: '500',
     },
     detailValue: {
-        fontSize: 16,
+        fontSize: 14,
         color: '#1e293b',
         fontWeight: '600',
     },
     detailValueMultiline: {
-        fontSize: 16,
+        fontSize: 14,
         color: '#1e293b',
-        lineHeight: 24,
+        lineHeight: 20,
     },
     categoryContainer: {
         flexDirection: 'row',
         alignItems: 'center',
     },
     categoryIconSmall: {
-        width: 36,
-        height: 36,
+        width: 32,
+        height: 32,
         borderRadius: 8,
         justifyContent: 'center',
         alignItems: 'center',
-        marginRight: 12,
+        marginRight: 10,
     },
     categoryEmojiSmall: {
-        fontSize: 20,
+        fontSize: 18,
     },
     actionButtons: {
-        padding: 20,
-        paddingTop: 0,
+        paddingHorizontal: 16,
+        paddingBottom: 16,
     },
     deleteButton: {
         backgroundColor: '#dc2626',
         flexDirection: 'row',
         justifyContent: 'center',
         alignItems: 'center',
-        padding: 16,
-        borderRadius: 12,
+        paddingVertical: 14,
+        borderRadius: 10,
+        gap: 6,
+    },
+    deleteButtonDisabled: {
+        opacity: 0.6,
     },
     deleteButtonText: {
         color: '#fff',
-        fontSize: 16,
+        fontSize: 14,
         fontWeight: '600',
-        marginLeft: 8,
+    },
+    warningText: {
+        marginTop: 10,
+        fontSize: 11,
+        color: '#dc2626',
+        textAlign: 'center',
     },
 });

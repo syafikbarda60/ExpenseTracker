@@ -1,4 +1,6 @@
-import React, { useState, useEffect } from 'react';
+
+import React, { useState, useCallback } from 'react';
+import { useFocusEffect } from '@react-navigation/native';
 import {
     View,
     Text,
@@ -6,10 +8,10 @@ import {
     ScrollView,
     TouchableOpacity,
     Alert,
-    Linking,
+    ActivityIndicator
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { supabase } from '../config/supabase';
+import { api } from '../config/api'; // Pastikan path ini sesuai
 
 export default function ProfileScreen() {
     const [stats, setStats] = useState({
@@ -18,44 +20,53 @@ export default function ProfileScreen() {
         oldestTransaction: null,
         newestTransaction: null,
     });
+    const [loading, setLoading] = useState(false);
 
-    useEffect(() => {
-        fetchStats();
-    }, []);
+    useFocusEffect(
+        useCallback(() => {
+            fetchStats();
+        }, [])
+    );
 
     const fetchStats = async () => {
         try {
-            // Fetch transaction stats
-            const { data: transactions, error: transError } = await supabase
-                .from('transactions')
-                .select('date')
-                .order('date', { ascending: true });
+            console.log('🔄 Fetching profile stats...');
 
-            if (transError) throw transError;
+            // 1. Ambil data Transaksi & Kategori secara paralel
+            const [transactionsData, categoriesData] = await Promise.all([
+                api.getTransactions(),
+                api.getCategories()
+            ]);
 
-            // Fetch categories count
-            const { data: categories, error: catError } = await supabase
-                .from('categories')
-                .select('id');
+            // 2. Validasi array
+            const transactions = Array.isArray(transactionsData) ? transactionsData : [];
+            const categories = Array.isArray(categoriesData) ? categoriesData : [];
 
-            if (catError) throw catError;
+            // 3. Sorting transaksi berdasarkan tanggal untuk mencari Terlama & Terbaru
+            const sortedTransactions = [...transactions].sort((a, b) =>
+                new Date(a.date) - new Date(b.date)
+            );
 
+            // 4. Update State
             setStats({
-                totalTransactions: transactions?.length || 0,
-                totalCategories: categories?.length || 0,
-                oldestTransaction: transactions?.[0]?.date || null,
-                newestTransaction:
-                    transactions?.[transactions.length - 1]?.date || null,
+                totalTransactions: transactions.length,
+                totalCategories: categories.length,
+                oldestTransaction: sortedTransactions.length > 0 ? sortedTransactions[0].date : null,
+                newestTransaction: sortedTransactions.length > 0 ? sortedTransactions[sortedTransactions.length - 1].date : null,
             });
+
+            console.log('✅ Stats updated');
+
         } catch (error) {
-            console.error('Error fetching stats:', error);
+            console.error('fetchStats error:', error);
+            // Optional: Alert error jika perlu
         }
     };
 
     const handleClearData = () => {
         Alert.alert(
             'Hapus Semua Data',
-            'Apakah Anda yakin ingin menghapus semua transaksi? Kategori tidak akan dihapus. Tindakan ini tidak dapat dibatalkan!',
+            'Apakah Anda yakin ingin menghapus semua transaksi? Proses ini akan menghapus data satu per satu.',
             [
                 { text: 'Batal', style: 'cancel' },
                 {
@@ -63,17 +74,27 @@ export default function ProfileScreen() {
                     style: 'destructive',
                     onPress: async () => {
                         try {
-                            const { error } = await supabase
-                                .from('transactions')
-                                .delete()
-                                .neq('id', '00000000-0000-0000-0000-000000000000'); // Delete all
+                            setLoading(true);
+                            // 1. Ambil data terbaru dulu untuk mendapatkan ID
+                            const transactions = await api.getTransactions();
 
-                            if (error) throw error;
+                            if (!transactions || transactions.length === 0) {
+                                Alert.alert('Info', 'Tidak ada data untuk dihapus');
+                                setLoading(false);
+                                return;
+                            }
+
+                            // 2. Hapus data satu per satu secara paralel
+                            const deletePromises = transactions.map(t => api.deleteTransaction(t.id));
+                            await Promise.all(deletePromises);
 
                             Alert.alert('Berhasil', 'Semua transaksi berhasil dihapus');
-                            fetchStats();
+                            fetchStats(); // Refresh statistik
+
                         } catch (error) {
-                            Alert.alert('Error', error.message);
+                            Alert.alert('Error', 'Gagal menghapus sebagian data: ' + error.message);
+                        } finally {
+                            setLoading(false);
                         }
                     },
                 },
@@ -82,60 +103,16 @@ export default function ProfileScreen() {
     };
 
     const handleResetCategories = () => {
+        // Karena API biasanya read-only untuk kategori default, kita beri info saja
         Alert.alert(
-            'Reset Kategori',
-            'Apakah Anda yakin ingin mereset kategori ke default? Transaksi tidak akan dihapus.',
-            [
-                { text: 'Batal', style: 'cancel' },
-                {
-                    text: 'Reset',
-                    style: 'destructive',
-                    onPress: async () => {
-                        try {
-                            // Delete all categories first
-                            await supabase
-                                .from('categories')
-                                .delete()
-                                .neq('id', '00000000-0000-0000-0000-000000000000');
-
-                            // Insert default categories (same as initial setup)
-                            const defaultCategories = [
-                                {
-                                    name: 'Makanan & Minuman',
-                                    icon: '🍔',
-                                    color: '#FF6B6B',
-                                    type: 'expense',
-                                },
-                                { name: 'Transport', icon: '🚗', color: '#4ECDC4', type: 'expense' },
-                                { name: 'Belanja', icon: '🛒', color: '#45B7D1', type: 'expense' },
-                                { name: 'Hiburan', icon: '🎮', color: '#FFA07A', type: 'expense' },
-                                { name: 'Tagihan', icon: '💡', color: '#98D8C8', type: 'expense' },
-                                { name: 'Kesehatan', icon: '⚕️', color: '#FF7979', type: 'expense' },
-                                { name: 'Pendidikan', icon: '📚', color: '#6C5CE7', type: 'expense' },
-                                { name: 'Gaji', icon: '💰', color: '#00B894', type: 'income' },
-                                { name: 'Bonus', icon: '🎁', color: '#FDCB6E', type: 'income' },
-                                { name: 'Investasi', icon: '📈', color: '#A29BFE', type: 'income' },
-                            ];
-
-                            const { error } = await supabase
-                                .from('categories')
-                                .insert(defaultCategories);
-
-                            if (error) throw error;
-
-                            Alert.alert('Berhasil', 'Kategori berhasil direset ke default');
-                            fetchStats();
-                        } catch (error) {
-                            Alert.alert('Error', error.message);
-                        }
-                    },
-                },
-            ]
+            'Info',
+            'Fitur reset kategori dinonaktifkan karena menggunakan Server API (Read Only).',
+            [{ text: 'OK' }]
         );
     };
 
     const MenuItem = ({ icon, title, subtitle, onPress, color = '#6366f1' }) => (
-        <TouchableOpacity style={styles.menuItem} onPress={onPress}>
+        <TouchableOpacity style={styles.menuItem} onPress={onPress} disabled={loading}>
             <View style={[styles.menuIcon, { backgroundColor: color + '15' }]}>
                 <Ionicons name={icon} size={24} color={color} />
             </View>
@@ -152,11 +129,10 @@ export default function ProfileScreen() {
             {/* Header */}
             <View style={styles.header}>
                 <View style={styles.avatar}>
-                    <Ionicons name="wallet" size={48} color="#6366f1" />
+                    <Ionicons name="person" size={48} color="#6366f1" />
                 </View>
                 <Text style={styles.appName}>Expense Tracker</Text>
-                <Text style={styles.version}>Versi 1.0.0</Text>
-                <Text style={styles.tagline}>Kelola Keuangan Lebih Mudah</Text>
+                <Text style={styles.version}>v2.0 (REST API)</Text>
             </View>
 
             {/* Statistics Cards */}
@@ -174,129 +150,58 @@ export default function ProfileScreen() {
                 </View>
             </View>
 
-            {/* Features Section */}
-            <View style={styles.section}>
-                <Text style={styles.sectionTitle}>✨ Fitur Utama</Text>
-                <View style={styles.featureList}>
-                    <View style={styles.featureItem}>
-                        <View style={styles.featureBullet}>
-                            <Ionicons name="checkmark" size={16} color="#fff" />
+            {/* Activity Info */}
+            {stats.oldestTransaction && (
+                <View style={styles.section}>
+                    <Text style={styles.sectionTitle}>Aktivitas</Text>
+                    <View style={styles.activityCard}>
+                        <View style={styles.activityRow}>
+                            <Text style={styles.activityLabel}>Transaksi Pertama:</Text>
+                            <Text style={styles.activityValue}>
+                                {new Date(stats.oldestTransaction).toLocaleDateString('id-ID', {
+                                    day: 'numeric', month: 'long', year: 'numeric'
+                                })}
+                            </Text>
                         </View>
-                        <Text style={styles.featureText}>
-                            Catat pemasukan & pengeluaran dengan mudah
-                        </Text>
-                    </View>
-
-                    <View style={styles.featureItem}>
-                        <View style={styles.featureBullet}>
-                            <Ionicons name="checkmark" size={16} color="#fff" />
-                        </View>
-                        <Text style={styles.featureText}>
-                            Kategori transaksi yang lengkap dan dapat dikustomisasi
-                        </Text>
-                    </View>
-
-                    <View style={styles.featureItem}>
-                        <View style={styles.featureBullet}>
-                            <Ionicons name="checkmark" size={16} color="#fff" />
-                        </View>
-                        <Text style={styles.featureText}>
-                            Statistik dan grafik keuangan real-time
-                        </Text>
-                    </View>
-
-                    <View style={styles.featureItem}>
-                        <View style={styles.featureBullet}>
-                            <Ionicons name="checkmark" size={16} color="#fff" />
-                        </View>
-                        <Text style={styles.featureText}>
-                            Interface modern dan mudah digunakan
-                        </Text>
-                    </View>
-
-                    <View style={styles.featureItem}>
-                        <View style={styles.featureBullet}>
-                            <Ionicons name="checkmark" size={16} color="#fff" />
-                        </View>
-                        <Text style={styles.featureText}>
-                            Data tersimpan aman di cloud dengan Supabase
-                        </Text>
-                    </View>
-
-                    <View style={styles.featureItem}>
-                        <View style={styles.featureBullet}>
-                            <Ionicons name="checkmark" size={16} color="#fff" />
-                        </View>
-                        <Text style={styles.featureText}>
-                            Filter dan pencarian transaksi yang canggih
-                        </Text>
-                    </View>
-                </View>
-            </View>
-
-            {/* Technology Stack */}
-            <View style={styles.section}>
-                <Text style={styles.sectionTitle}>🛠️ Teknologi</Text>
-                <View style={styles.techStack}>
-                    <View style={styles.techItem}>
-                        <View style={[styles.techIcon, { backgroundColor: '#61dafb15' }]}>
-                            <Text style={styles.techEmoji}>⚛️</Text>
-                        </View>
-                        <View>
-                            <Text style={styles.techName}>React Native</Text>
-                            <Text style={styles.techDesc}>Framework Mobile</Text>
-                        </View>
-                    </View>
-
-                    <View style={styles.techItem}>
-                        <View style={[styles.techIcon, { backgroundColor: '#3ecf8e15' }]}>
-                            <Text style={styles.techEmoji}>🚀</Text>
-                        </View>
-                        <View>
-                            <Text style={styles.techName}>Supabase</Text>
-                            <Text style={styles.techDesc}>Database & Backend</Text>
-                        </View>
-                    </View>
-
-                    <View style={styles.techItem}>
-                        <View style={[styles.techIcon, { backgroundColor: '#6366f115' }]}>
-                            <Text style={styles.techEmoji}>🧭</Text>
-                        </View>
-                        <View>
-                            <Text style={styles.techName}>React Navigation</Text>
-                            <Text style={styles.techDesc}>Routing & Navigation</Text>
-                        </View>
-                    </View>
-
-                    <View style={styles.techItem}>
-                        <View style={[styles.techIcon, { backgroundColor: '#ec489915' }]}>
-                            <Text style={styles.techEmoji}>📊</Text>
-                        </View>
-                        <View>
-                            <Text style={styles.techName}>React Native Chart Kit</Text>
-                            <Text style={styles.techDesc}>Data Visualization</Text>
+                        <View style={[styles.activityRow, { marginTop: 8 }]}>
+                            <Text style={styles.activityLabel}>Transaksi Terakhir:</Text>
+                            <Text style={styles.activityValue}>
+                                {new Date(stats.newestTransaction).toLocaleDateString('id-ID', {
+                                    day: 'numeric', month: 'long', year: 'numeric'
+                                })}
+                            </Text>
                         </View>
                     </View>
                 </View>
-            </View>
+            )}
 
             {/* Data Management */}
             <View style={styles.section}>
                 <Text style={styles.sectionTitle}>⚙️ Pengaturan Data</Text>
-                <MenuItem
-                    icon="trash-outline"
-                    title="Hapus Semua Transaksi"
-                    subtitle="Hapus semua data transaksi (kategori tetap ada)"
-                    onPress={handleClearData}
-                    color="#dc2626"
-                />
-                <MenuItem
-                    icon="refresh-outline"
-                    title="Reset Kategori"
-                    subtitle="Kembalikan kategori ke pengaturan default"
-                    onPress={handleResetCategories}
-                    color="#f59e0b"
-                />
+
+                {loading ? (
+                    <View style={styles.loadingContainer}>
+                        <ActivityIndicator size="small" color="#6366f1" />
+                        <Text style={styles.loadingText}>Sedang memproses data...</Text>
+                    </View>
+                ) : (
+                    <>
+                        <MenuItem
+                            icon="trash-outline"
+                            title="Hapus Semua Transaksi"
+                            subtitle="Bersihkan riwayat transaksi dari server"
+                            onPress={handleClearData}
+                            color="#dc2626"
+                        />
+                        <MenuItem
+                            icon="refresh-outline"
+                            title="Reset Kategori"
+                            subtitle="Kembalikan kategori ke default"
+                            onPress={handleResetCategories}
+                            color="#94a3b8" // Grey color indicates disabled/info
+                        />
+                    </>
+                )}
             </View>
 
             {/* About Section */}
@@ -304,41 +209,10 @@ export default function ProfileScreen() {
                 <Text style={styles.sectionTitle}>ℹ️ Tentang</Text>
                 <View style={styles.aboutCard}>
                     <Text style={styles.aboutText}>
-                        Expense Tracker adalah aplikasi pencatatan keuangan pribadi yang
-                        membantu Anda mengelola pemasukan dan pengeluaran dengan lebih
-                        terorganisir.
+                        Expense Tracker adalah aplikasi open-source yang membantu Anda mengelola keuangan pribadi dengan mudah.
+                        dengan beberapa fitur utama seperti pencatatan transaksi, pengelolaan kategori, dan pelacakan statistik keuangan.
+                        Aplikasi ini dapat membantu dalam mengatur anggaran dan memahami pola pengeluaran Anda.
                     </Text>
-                    <Text style={styles.aboutText}>
-                        Aplikasi ini dibuat menggunakan React Native (Expo) dengan Supabase
-                        sebagai backend, memberikan pengalaman yang cepat, responsif, dan
-                        data yang tersimpan aman di cloud.
-                    </Text>
-                </View>
-            </View>
-
-            {/* Academic Info */}
-            <View style={styles.section}>
-                <Text style={styles.sectionTitle}>🎓 Informasi Akademik</Text>
-                <View style={styles.academicCard}>
-                    <Text style={styles.academicTitle}>Tugas Akhir</Text>
-                    <Text style={styles.academicSubtitle}>
-                        Pemrograman Perangkat Bergerak
-                    </Text>
-                    <View style={styles.divider} />
-                    <View style={styles.academicRow}>
-                        <Text style={styles.academicLabel}>Mata Kuliah:</Text>
-                        <Text style={styles.academicValue}>
-                            Pemrograman Perangkat Bergerak
-                        </Text>
-                    </View>
-                    <View style={styles.academicRow}>
-                        <Text style={styles.academicLabel}>Materi:</Text>
-                        <Text style={styles.academicValue}>React Native</Text>
-                    </View>
-                    <View style={styles.academicRow}>
-                        <Text style={styles.academicLabel}>Tahun:</Text>
-                        <Text style={styles.academicValue}>2025</Text>
-                    </View>
                 </View>
             </View>
 
@@ -376,7 +250,7 @@ const styles = StyleSheet.create({
         marginBottom: 16,
     },
     appName: {
-        fontSize: 28,
+        fontSize: 24,
         fontWeight: 'bold',
         color: '#1e293b',
         marginBottom: 4,
@@ -384,12 +258,6 @@ const styles = StyleSheet.create({
     version: {
         fontSize: 14,
         color: '#64748b',
-        marginBottom: 8,
-    },
-    tagline: {
-        fontSize: 14,
-        color: '#6366f1',
-        fontWeight: '500',
     },
     statsContainer: {
         flexDirection: 'row',
@@ -430,75 +298,6 @@ const styles = StyleSheet.create({
         fontWeight: 'bold',
         color: '#1e293b',
         marginBottom: 16,
-    },
-    featureList: {
-        backgroundColor: '#fff',
-        borderRadius: 16,
-        padding: 20,
-        shadowColor: '#000',
-        shadowOffset: { width: 0, height: 2 },
-        shadowOpacity: 0.05,
-        shadowRadius: 4,
-        elevation: 3,
-    },
-    featureItem: {
-        flexDirection: 'row',
-        alignItems: 'flex-start',
-        marginBottom: 16,
-    },
-    featureBullet: {
-        width: 24,
-        height: 24,
-        borderRadius: 12,
-        backgroundColor: '#059669',
-        justifyContent: 'center',
-        alignItems: 'center',
-        marginRight: 12,
-        marginTop: 2,
-    },
-    featureText: {
-        flex: 1,
-        fontSize: 14,
-        color: '#475569',
-        lineHeight: 22,
-    },
-    techStack: {
-        backgroundColor: '#fff',
-        borderRadius: 16,
-        padding: 16,
-        shadowColor: '#000',
-        shadowOffset: { width: 0, height: 2 },
-        shadowOpacity: 0.05,
-        shadowRadius: 4,
-        elevation: 3,
-    },
-    techItem: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        paddingVertical: 12,
-        borderBottomWidth: 1,
-        borderBottomColor: '#f1f5f9',
-    },
-    techIcon: {
-        width: 48,
-        height: 48,
-        borderRadius: 12,
-        justifyContent: 'center',
-        alignItems: 'center',
-        marginRight: 16,
-    },
-    techEmoji: {
-        fontSize: 24,
-    },
-    techName: {
-        fontSize: 15,
-        fontWeight: '600',
-        color: '#1e293b',
-        marginBottom: 2,
-    },
-    techDesc: {
-        fontSize: 12,
-        color: '#64748b',
     },
     menuItem: {
         flexDirection: 'row',
@@ -548,49 +347,42 @@ const styles = StyleSheet.create({
         fontSize: 14,
         color: '#475569',
         lineHeight: 22,
-        marginBottom: 12,
     },
-    academicCard: {
+    activityCard: {
         backgroundColor: '#fff',
-        padding: 24,
-        borderRadius: 16,
+        padding: 16,
+        borderRadius: 12,
         shadowColor: '#000',
-        shadowOffset: { width: 0, height: 2 },
+        shadowOffset: { width: 0, height: 1 },
         shadowOpacity: 0.05,
-        shadowRadius: 4,
-        elevation: 3,
+        shadowRadius: 2,
+        elevation: 2,
     },
-    academicTitle: {
-        fontSize: 20,
-        fontWeight: 'bold',
-        color: '#1e293b',
-        marginBottom: 4,
-    },
-    academicSubtitle: {
-        fontSize: 14,
-        color: '#6366f1',
-        fontWeight: '600',
-        marginBottom: 16,
-    },
-    divider: {
-        height: 1,
-        backgroundColor: '#e2e8f0',
-        marginBottom: 16,
-    },
-    academicRow: {
+    activityRow: {
         flexDirection: 'row',
-        marginBottom: 12,
+        justifyContent: 'space-between',
+        alignItems: 'center',
     },
-    academicLabel: {
+    activityLabel: {
         fontSize: 14,
         color: '#64748b',
-        width: 120,
     },
-    academicValue: {
-        flex: 1,
+    activityValue: {
         fontSize: 14,
         fontWeight: '600',
         color: '#1e293b',
+    },
+    loadingContainer: {
+        padding: 20,
+        alignItems: 'center',
+        justifyContent: 'center',
+        backgroundColor: '#fff',
+        borderRadius: 12,
+    },
+    loadingText: {
+        marginTop: 8,
+        fontSize: 14,
+        color: '#6366f1',
     },
     footer: {
         alignItems: 'center',

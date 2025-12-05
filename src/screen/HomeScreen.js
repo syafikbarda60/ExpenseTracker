@@ -9,9 +9,32 @@ import {
     Alert,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { supabase } from '../config/supabase';
-import { format } from 'date-fns';
-import { id } from 'date-fns/locale';
+import { api } from '../config/api';
+
+// ✅ Format date function yang aman
+const formatDate = (dateString) => {
+    if (!dateString) return '-';
+
+    try {
+        const date = new Date(dateString);
+
+        // Cek apakah date valid
+        if (isNaN(date.getTime())) {
+            console.warn('Invalid date:', dateString);
+            return dateString;
+        }
+
+        const options = {
+            day: '2-digit',
+            month: 'short',
+            year: 'numeric'
+        };
+        return date.toLocaleDateString('id-ID', options);
+    } catch (error) {
+        console.error('Date format error:', error);
+        return dateString || '-';
+    }
+};
 
 export default function HomeScreen({ navigation }) {
     const [balance, setBalance] = useState(0);
@@ -19,56 +42,140 @@ export default function HomeScreen({ navigation }) {
     const [expense, setExpense] = useState(0);
     const [recentTransactions, setRecentTransactions] = useState([]);
     const [refreshing, setRefreshing] = useState(false);
+    const [loading, setLoading] = useState(true);
 
     const fetchData = async () => {
         try {
-            // Fetch transactions
-            const { data: transactions, error } = await supabase
-                .from('transactions')
-                .select(`
-          *,
-          categories (name, icon, color)
-        `)
-                .order('date', { ascending: false })
-                .limit(5);
+            setLoading(true);
+            console.log('🔄 Starting fetchData...');
 
-            if (error) throw error;
+            // Fetch transactions dari REST API
+            const transactions = await api.getTransactions();
 
-            setRecentTransactions(transactions || []);
+            console.log('📊 Raw transactions:', transactions);
+            console.log('📊 Transactions count:', transactions?.length);
 
-            // Calculate totals
-            const totalIncome = transactions
-                ?.filter(t => t.type === 'income')
-                .reduce((sum, t) => sum + parseFloat(t.amount), 0) || 0;
+            // ✅ Validasi data lebih ketat
+            if (!transactions || !Array.isArray(transactions)) {
+                console.warn('⚠️ Invalid transactions data format');
+                throw new Error('Invalid data format from API');
+            }
 
-            const totalExpense = transactions
-                ?.filter(t => t.type === 'expense')
-                .reduce((sum, t) => sum + parseFloat(t.amount), 0) || 0;
+            // ✅ Filter transactions yang valid dengan pengecekan lebih detail
+            const validTransactions = transactions.filter(t => {
+                if (!t) {
+                    console.warn('⚠️ Null transaction');
+                    return false;
+                }
+
+                if (!t.id) {
+                    console.warn('⚠️ Transaction without id:', t);
+                    return false;
+                }
+
+                if (typeof t.amount !== 'number') {
+                    console.warn('⚠️ Transaction with invalid amount:', t);
+                    return false;
+                }
+
+                if (!t.type) {
+                    console.warn('⚠️ Transaction without type:', t);
+                    return false;
+                }
+
+                if (!t.date) {
+                    console.warn('⚠️ Transaction without date:', t);
+                    return false;
+                }
+
+                return true;
+            });
+
+            console.log('✅ Valid transactions:', validTransactions.length);
+
+            // ✅ Sort by date dengan error handling
+            const sortedTransactions = validTransactions
+                .sort((a, b) => {
+                    try {
+                        const dateA = new Date(a.date);
+                        const dateB = new Date(b.date);
+
+                        // Validasi date
+                        if (isNaN(dateA.getTime()) || isNaN(dateB.getTime())) {
+                            console.warn('Invalid dates for sorting:', a.date, b.date);
+                            return 0;
+                        }
+
+                        return dateB - dateA;
+                    } catch (error) {
+                        console.error('Sort error:', error);
+                        return 0;
+                    }
+                })
+                .slice(0, 5);
+
+            console.log('📋 Recent transactions:', sortedTransactions.length);
+
+            setRecentTransactions(sortedTransactions);
+
+            // ✅ Calculate totals dengan parseFloat untuk handle string
+            const totalIncome = validTransactions
+                .filter(t => t.type === 'income')
+                .reduce((sum, t) => {
+                    const amount = parseFloat(t.amount);
+                    return sum + (isNaN(amount) ? 0 : amount);
+                }, 0);
+
+            const totalExpense = validTransactions
+                .filter(t => t.type === 'expense')
+                .reduce((sum, t) => {
+                    const amount = parseFloat(t.amount);
+                    return sum + (isNaN(amount) ? 0 : amount);
+                }, 0);
+
+            const calculatedBalance = totalIncome - totalExpense;
+
+            console.log('💵 Total Income:', totalIncome);
+            console.log('💸 Total Expense:', totalExpense);
+            console.log('💰 Balance:', calculatedBalance);
 
             setIncome(totalIncome);
             setExpense(totalExpense);
-            setBalance(totalIncome - totalExpense);
+            setBalance(calculatedBalance);
+
         } catch (error) {
-            Alert.alert('Error', error.message);
+            console.error('❌ Fetch error details:', {
+                message: error.message,
+                stack: error.stack,
+                name: error.name
+            });
+
+            Alert.alert(
+                'Error Memuat Data',
+                `Gagal memuat data: ${error.message}`,
+                [{ text: 'OK' }]
+            );
+
+            // Set empty state on error
+            setRecentTransactions([]);
+            setIncome(0);
+            setExpense(0);
+            setBalance(0);
+        } finally {
+            setLoading(false);
+            console.log('✅ fetchData completed');
         }
     };
 
     useEffect(() => {
         fetchData();
 
-        // Set up listener untuk perubahan data
-        const subscription = supabase
-            .channel('transactions_changes')
-            .on('postgres_changes',
-                { event: '*', schema: 'public', table: 'transactions' },
-                () => {
-                    fetchData();
-                }
-            )
-            .subscribe();
+        const interval = setInterval(() => {
+            fetchData();
+        }, 30000);
 
         return () => {
-            subscription.unsubscribe();
+            clearInterval(interval);
         };
     }, []);
 
@@ -104,7 +211,9 @@ export default function HomeScreen({ navigation }) {
             {/* Balance Card */}
             <View style={styles.balanceCard}>
                 <Text style={styles.balanceLabel}>Total Saldo</Text>
-                <Text style={styles.balanceAmount}>{formatCurrency(balance)}</Text>
+                <Text style={styles.balanceAmount}>
+                    {loading ? 'Memuat...' : formatCurrency(balance)}
+                </Text>
 
                 <View style={styles.summaryRow}>
                     <View style={styles.summaryItem}>
@@ -114,7 +223,7 @@ export default function HomeScreen({ navigation }) {
                         <View>
                             <Text style={styles.summaryLabel}>Pemasukan</Text>
                             <Text style={[styles.summaryAmount, { color: '#059669' }]}>
-                                {formatCurrency(income)}
+                                {loading ? '...' : formatCurrency(income)}
                             </Text>
                         </View>
                     </View>
@@ -126,7 +235,7 @@ export default function HomeScreen({ navigation }) {
                         <View>
                             <Text style={styles.summaryLabel}>Pengeluaran</Text>
                             <Text style={[styles.summaryAmount, { color: '#dc2626' }]}>
-                                {formatCurrency(expense)}
+                                {loading ? '...' : formatCurrency(expense)}
                             </Text>
                         </View>
                     </View>
@@ -185,7 +294,11 @@ export default function HomeScreen({ navigation }) {
                     </TouchableOpacity>
                 </View>
 
-                {recentTransactions.length === 0 ? (
+                {loading ? (
+                    <View style={styles.emptyState}>
+                        <Text style={styles.emptyText}>Memuat data...</Text>
+                    </View>
+                ) : recentTransactions.length === 0 ? (
                     <View style={styles.emptyState}>
                         <Ionicons name="wallet-outline" size={64} color="#cbd5e1" />
                         <Text style={styles.emptyText}>Belum ada transaksi</Text>
@@ -206,22 +319,27 @@ export default function HomeScreen({ navigation }) {
                                 <View
                                     style={[
                                         styles.categoryIcon,
-                                        { backgroundColor: transaction.categories?.color + '20' },
+                                        {
+                                            backgroundColor:
+                                                transaction.categories?.color
+                                                    ? `${transaction.categories.color}20`
+                                                    : '#f1f5f920',
+                                        },
                                     ]}
                                 >
                                     <Text style={styles.categoryEmoji}>
                                         {transaction.categories?.icon || '💰'}
                                     </Text>
                                 </View>
-                                <View>
-                                    <Text style={styles.transactionTitle}>{transaction.title}</Text>
+                                <View style={{ flex: 1 }}>
+                                    <Text style={styles.transactionTitle}>
+                                        {transaction.title || 'Tanpa Judul'}
+                                    </Text>
                                     <Text style={styles.transactionCategory}>
                                         {transaction.categories?.name || 'Tanpa Kategori'}
                                     </Text>
                                     <Text style={styles.transactionDate}>
-                                        {format(new Date(transaction.date), 'dd MMM yyyy', {
-                                            locale: id,
-                                        })}
+                                        {formatDate(transaction.date)}
                                     </Text>
                                 </View>
                             </View>
@@ -229,12 +347,13 @@ export default function HomeScreen({ navigation }) {
                                 style={[
                                     styles.transactionAmount,
                                     {
-                                        color: transaction.type === 'income' ? '#059669' : '#dc2626',
+                                        color:
+                                            transaction.type === 'income' ? '#059669' : '#dc2626',
                                     },
                                 ]}
                             >
                                 {transaction.type === 'income' ? '+' : '-'}
-                                {formatCurrency(transaction.amount)}
+                                {formatCurrency(transaction.amount || 0)}
                             </Text>
                         </TouchableOpacity>
                     ))
@@ -315,7 +434,7 @@ const styles = StyleSheet.create({
         color: '#64748b',
     },
     summaryAmount: {
-        fontSize: 14,
+        fontSize: 12,
         fontWeight: '600',
         marginTop: 2,
     },
@@ -376,6 +495,7 @@ const styles = StyleSheet.create({
         flexDirection: 'row',
         alignItems: 'center',
         flex: 1,
+        marginRight: 12,
     },
     categoryIcon: {
         width: 48,
